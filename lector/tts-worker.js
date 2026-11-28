@@ -37,13 +37,13 @@ self.onmessage=async e=>{
       postMessage({type:'status',id:m.id,downloaded:!!(a&&b)});return;
     }
     if(m.type==='init'){
-      if(session&&voicePath===m.path){postMessage({type:'ready',id:m.id,cfg:{space:spaceId()}});return}
+      if(session&&voicePath===m.path){postMessage({type:'ready',id:m.id,cfg:{space:spaceId(),skip:skipIds()}});return}
       voicePath=m.path;session=null;
       cfg=JSON.parse(await (await fetchCached(HF+'/'+m.path+'.json')).text());
       const model=await fetchCached(HF+'/'+m.path,(l,t)=>postMessage({type:'progress',id:m.id,loaded:l,total:t}));
       postMessage({type:'progress',id:m.id,loaded:1,total:1,phase:'preparando'});
       session=await ort.InferenceSession.create(await model.arrayBuffer(),{executionProviders:['wasm']});
-      postMessage({type:'ready',id:m.id,cfg:{space:spaceId()}});return;
+      postMessage({type:'ready',id:m.id,cfg:{space:spaceId(),skip:skipIds()}});return;
     }
     if(m.type==='synth'){
       if(!session)throw new Error('voz não carregada');
@@ -63,4 +63,5 @@ self.onmessage=async e=>{
     if(m.type==='remove'){const c=await caches.open(CACHE);await c.delete(HF+'/'+m.path);await c.delete(HF+'/'+m.path+'.json');session=null;postMessage({type:'removed',id:m.id});return}
   }catch(err){postMessage({type:'error',id:m.id,message:String(err&&err.message||err)})}
 };
+function skipIds(){const m=cfg&&cfg.phoneme_id_map||{};const out=[];for(const k in m){if(/^[ˈˌ.,;:!?¡¿—–…"«»()\-]$/.test(k))out.push(...m[k])}return out}
 function spaceId(){const m=cfg&&cfg.phoneme_id_map;return m&&m[' ']?m[' '][0]:3}
