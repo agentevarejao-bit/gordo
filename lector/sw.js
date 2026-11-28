@@ -1,5 +1,5 @@
 // LECTOR service worker: guarda o app para funcionar offline.
-const VERSION='0.8.1';
+const VERSION='0.8.2';
 const CACHE='lector-'+VERSION;
 const FILES=['./','./index.html','./manifest.webmanifest','./icon-192.png','./icon-512.png','./apple-touch-icon.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting()))});

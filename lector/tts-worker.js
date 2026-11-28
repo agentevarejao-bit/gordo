@@ -29,17 +29,24 @@ function phonemize(text){
     }).then(m=>m.callMain(['-l',cfg.espeak.voice,'--input',JSON.stringify([{text}]),'--espeak_data','/espeak-ng-data'])).catch(e=>{if(!done){done=true;clearTimeout(t);reject(e)}});
   });
 }
+async function firstCached(urls){for(const u of urls){if(await cached(u+'.json')&&await cached(u))return u}return null}
+async function resolveUrl(urls){
+  const c=await firstCached(urls);if(c)return c;
+  let lastErr=null;
+  for(const u of urls){try{const r=await fetch(u+'.json',{method:'GET'});if(r.ok){const b=await r.blob();try{const ca=await caches.open(CACHE);await ca.put(u+'.json',new Response(b))}catch(e){}return u}lastErr=new Error('voz não encontrada ('+r.status+')')}catch(e){lastErr=e}}
+  throw lastErr||new Error('voz não encontrada');
+}
 self.onmessage=async e=>{
   const m=e.data;
   try{
     if(m.type==='status'){
-      const U=m.url||HF+'/'+m.path;const a=await cached(U),b=await cached(U+'.json');
-      postMessage({type:'status',id:m.id,downloaded:!!(a&&b)});return;
+      const urls=m.urls||[m.url||HF+'/'+m.path];
+      postMessage({type:'status',id:m.id,downloaded:!!(await firstCached(urls))});return;
     }
     if(m.type==='init'){
-      const U=m.url||HF+'/'+m.path;
-      if(session&&voicePath===U){postMessage({type:'ready',id:m.id,cfg:{space:spaceId(),skip:skipIds()}});return}
-      voicePath=U;session=null;
+      const urls=m.urls||[m.url||HF+'/'+m.path];
+      if(session&&urls.includes(voicePath)){postMessage({type:'ready',id:m.id,cfg:{space:spaceId(),skip:skipIds()}});return}
+      const U=await resolveUrl(urls);voicePath=U;session=null;
       cfg=JSON.parse(await (await fetchCached(U+'.json')).text());
       const model=await fetchCached(U,(l,t)=>postMessage({type:'progress',id:m.id,loaded:l,total:t}));
       postMessage({type:'progress',id:m.id,loaded:1,total:1,phase:'preparando'});
@@ -61,7 +68,7 @@ self.onmessage=async e=>{
       postMessage({type:'audio',id:m.id,pcm,sr:cfg.audio.sample_rate,ids},[pcm.buffer]);return;
     }
     if(m.type==='phon'){cfg=cfg||{espeak:{voice:'pt-br'}};const ids=await phonemize(m.text);postMessage({type:'phon',id:m.id,ids});return}
-    if(m.type==='remove'){const U=m.url||HF+'/'+m.path;const c=await caches.open(CACHE);await c.delete(U);await c.delete(U+'.json');session=null;postMessage({type:'removed',id:m.id});return}
+    if(m.type==='remove'){const urls=m.urls||[m.url||HF+'/'+m.path];const c=await caches.open(CACHE);for(const U of urls){await c.delete(U);await c.delete(U+'.json')}session=null;postMessage({type:'removed',id:m.id});return}
   }catch(err){postMessage({type:'error',id:m.id,message:String(err&&err.message||err)})}
 };
 function skipIds(){const m=cfg&&cfg.phoneme_id_map||{};const out=[];for(const k in m){if(/^[ˈˌ.,;:!?¡¿—–…"«»()\-]$/.test(k))out.push(...m[k])}return out}
