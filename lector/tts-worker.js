@@ -26,16 +26,11 @@ function phonemize(text){
       print:l=>{if(done)return;try{const ids=JSON.parse(l).phoneme_ids;done=true;clearTimeout(t);resolve(ids)}catch(e){}},
       printErr:()=>{},
       locateFile:f=>f.endsWith('.wasm')?PHON+'.wasm':f.endsWith('.data')?PHON+'.data':f
-    }).then(m=>m.callMain(['-l',cfg.espeak.voice,'--input',JSON.stringify([{text}]),'--espeak_data','/espeak-ng-data'])).catch(e=>{if(!done){done=true;clearTimeout(t);reject(e)}});
+    }).then(m=>m.callMain(['-l',(cfg.espeak&&cfg.espeak.voice)||'pt-br','--input',JSON.stringify([{text}]),'--espeak_data','/espeak-ng-data'])).catch(e=>{if(!done){done=true;clearTimeout(t);reject(e)}});
   });
 }
-async function firstCached(urls){for(const u of urls){if(await cached(u+'.json')&&await cached(u))return u}return null}
-async function resolveUrl(urls){
-  const c=await firstCached(urls);if(c)return c;
-  let lastErr=null;
-  for(const u of urls){try{const r=await fetch(u+'.json',{method:'GET'});if(r.ok){const b=await r.blob();try{const ca=await caches.open(CACHE);await ca.put(u+'.json',new Response(b))}catch(e){}return u}lastErr=new Error('voz não encontrada ('+r.status+')')}catch(e){lastErr=e}}
-  throw lastErr||new Error('voz não encontrada');
-}
+const pair=x=>typeof x==='string'?{m:x,c:x+'.json'}:x;
+async function firstCached(urls){for(const x of urls.map(pair)){if(await cached(x.c)&&await cached(x.m))return x}return null}
 self.onmessage=async e=>{
   const m=e.data;
   try{
@@ -44,11 +39,18 @@ self.onmessage=async e=>{
       postMessage({type:'status',id:m.id,downloaded:!!(await firstCached(urls))});return;
     }
     if(m.type==='init'){
-      const urls=m.urls||[m.url||HF+'/'+m.path];
-      if(session&&urls.includes(voicePath)){postMessage({type:'ready',id:m.id,cfg:{space:spaceId(),skip:skipIds()}});return}
-      const U=await resolveUrl(urls);voicePath=U;session=null;
-      cfg=JSON.parse(await (await fetchCached(U+'.json')).text());
-      const model=await fetchCached(U,(l,t)=>postMessage({type:'progress',id:m.id,loaded:l,total:t}));
+      const urls=(m.urls||[m.url||HF+'/'+m.path]).map(pair);
+      if(session&&urls.some(x=>x.m===voicePath)){postMessage({type:'ready',id:m.id,cfg:{space:spaceId(),skip:skipIds()}});return}
+      session=null;let model=null,lastErr=null;
+      const order=[];const hit=await firstCached(urls);if(hit)order.push(hit);for(const x of urls)if(x!==hit)order.push(x);
+      for(const x of order){
+        try{
+          const c=JSON.parse(await (await fetchCached(x.c)).text());
+          const mb=await fetchCached(x.m,(l,t)=>postMessage({type:'progress',id:m.id,loaded:l,total:t}));
+          cfg=c;model=mb;voicePath=x.m;break;
+        }catch(e){lastErr=e}
+      }
+      if(!model)throw lastErr||new Error('voz não encontrada');
       postMessage({type:'progress',id:m.id,loaded:1,total:1,phase:'preparando'});
       session=await ort.InferenceSession.create(await model.arrayBuffer(),{executionProviders:['wasm']});
       postMessage({type:'ready',id:m.id,cfg:{space:spaceId(),skip:skipIds()}});return;
@@ -68,7 +70,7 @@ self.onmessage=async e=>{
       postMessage({type:'audio',id:m.id,pcm,sr:cfg.audio.sample_rate,ids},[pcm.buffer]);return;
     }
     if(m.type==='phon'){cfg=cfg||{espeak:{voice:'pt-br'}};const ids=await phonemize(m.text);postMessage({type:'phon',id:m.id,ids});return}
-    if(m.type==='remove'){const urls=m.urls||[m.url||HF+'/'+m.path];const c=await caches.open(CACHE);for(const U of urls){await c.delete(U);await c.delete(U+'.json')}session=null;postMessage({type:'removed',id:m.id});return}
+    if(m.type==='remove'){const urls=(m.urls||[m.url||HF+'/'+m.path]).map(pair);const c=await caches.open(CACHE);for(const x of urls){await c.delete(x.m);await c.delete(x.c)}session=null;postMessage({type:'removed',id:m.id});return}
   }catch(err){postMessage({type:'error',id:m.id,message:String(err&&err.message||err)})}
 };
 function skipIds(){const m=cfg&&cfg.phoneme_id_map||{};const out=[];for(const k in m){if(/^[ˈˌ.,;:!?¡¿—–…"«»()\-]$/.test(k))out.push(...m[k])}return out}
