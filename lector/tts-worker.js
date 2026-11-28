@@ -69,6 +69,13 @@ self.onmessage=async e=>{
       const pcm=new Float32Array(out.output.data);
       postMessage({type:'audio',id:m.id,pcm,sr:cfg.audio.sample_rate,ids},[pcm.buffer]);return;
     }
+    if(m.type==='ipa'){ // pronúncia de várias palavras numa língua (ex.: en-us)
+      const out=await new Promise((resolve,reject)=>{const res=[];const t=setTimeout(()=>resolve(res),30000);
+        createPiperPhonemize({print:l=>{try{res.push(JSON.parse(l).phonemes.join(''))}catch(e){res.push('')}if(res.length>=m.words.length){clearTimeout(t);resolve(res)}},printErr:()=>{},
+          locateFile:f=>f.endsWith('.wasm')?PHON+'.wasm':f.endsWith('.data')?PHON+'.data':f})
+        .then(mod=>mod.callMain(['-l',m.lang,'--input',JSON.stringify(m.words.map(text=>({text}))),'--espeak_data','/espeak-ng-data'])).catch(reject)});
+      postMessage({type:'ipa',id:m.id,ipa:out});return;
+    }
     if(m.type==='phon'){cfg=cfg||{espeak:{voice:'pt-br'}};const ids=await phonemize(m.text);postMessage({type:'phon',id:m.id,ids});return}
     if(m.type==='remove'){const urls=(m.urls||[m.url||HF+'/'+m.path]).map(pair);const c=await caches.open(CACHE);for(const x of urls){await c.delete(x.m);await c.delete(x.c)}session=null;postMessage({type:'removed',id:m.id});return}
   }catch(err){postMessage({type:'error',id:m.id,message:String(err&&err.message||err)})}
