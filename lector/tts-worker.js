@@ -33,14 +33,15 @@ self.onmessage=async e=>{
   const m=e.data;
   try{
     if(m.type==='status'){
-      const a=await cached(HF+'/'+m.path),b=await cached(HF+'/'+m.path+'.json');
+      const U=m.url||HF+'/'+m.path;const a=await cached(U),b=await cached(U+'.json');
       postMessage({type:'status',id:m.id,downloaded:!!(a&&b)});return;
     }
     if(m.type==='init'){
-      if(session&&voicePath===m.path){postMessage({type:'ready',id:m.id,cfg:{space:spaceId(),skip:skipIds()}});return}
-      voicePath=m.path;session=null;
-      cfg=JSON.parse(await (await fetchCached(HF+'/'+m.path+'.json')).text());
-      const model=await fetchCached(HF+'/'+m.path,(l,t)=>postMessage({type:'progress',id:m.id,loaded:l,total:t}));
+      const U=m.url||HF+'/'+m.path;
+      if(session&&voicePath===U){postMessage({type:'ready',id:m.id,cfg:{space:spaceId(),skip:skipIds()}});return}
+      voicePath=U;session=null;
+      cfg=JSON.parse(await (await fetchCached(U+'.json')).text());
+      const model=await fetchCached(U,(l,t)=>postMessage({type:'progress',id:m.id,loaded:l,total:t}));
       postMessage({type:'progress',id:m.id,loaded:1,total:1,phase:'preparando'});
       session=await ort.InferenceSession.create(await model.arrayBuffer(),{executionProviders:['wasm']});
       postMessage({type:'ready',id:m.id,cfg:{space:spaceId(),skip:skipIds()}});return;
@@ -60,7 +61,7 @@ self.onmessage=async e=>{
       postMessage({type:'audio',id:m.id,pcm,sr:cfg.audio.sample_rate,ids},[pcm.buffer]);return;
     }
     if(m.type==='phon'){cfg=cfg||{espeak:{voice:'pt-br'}};const ids=await phonemize(m.text);postMessage({type:'phon',id:m.id,ids});return}
-    if(m.type==='remove'){const c=await caches.open(CACHE);await c.delete(HF+'/'+m.path);await c.delete(HF+'/'+m.path+'.json');session=null;postMessage({type:'removed',id:m.id});return}
+    if(m.type==='remove'){const U=m.url||HF+'/'+m.path;const c=await caches.open(CACHE);await c.delete(U);await c.delete(U+'.json');session=null;postMessage({type:'removed',id:m.id});return}
   }catch(err){postMessage({type:'error',id:m.id,message:String(err&&err.message||err)})}
 };
 function skipIds(){const m=cfg&&cfg.phoneme_id_map||{};const out=[];for(const k in m){if(/^[ˈˌ.,;:!?¡¿—–…"«»()\-]$/.test(k))out.push(...m[k])}return out}
