@@ -62,7 +62,7 @@ self.onmessage=async e=>{
       const feeds={
         input:new ort.Tensor('int64',BigInt64Array.from(ids,x=>BigInt(x)),[1,ids.length]),
         input_lengths:new ort.Tensor('int64',BigInt64Array.from([BigInt(ids.length)]),[1]),
-        scales:new ort.Tensor('float32',Float32Array.from([inf.noise_scale??0.667,(inf.length_scale??1)/(m.rate||1),inf.noise_w??0.8]),[3])
+        scales:new ort.Tensor('float32',Float32Array.from([(inf.noise_scale??0.667)*1.12,(inf.length_scale??1)/(m.rate||1),Math.min(1,(inf.noise_w??0.8)*1.1)]),[3]) // um pouco mais de variação: fala menos monótona
       };
       if(cfg.speaker_id_map&&Object.keys(cfg.speaker_id_map).length)feeds.sid=new ort.Tensor('int64',BigInt64Array.from([0n]),[1]);
       const out=await session.run(feeds);
