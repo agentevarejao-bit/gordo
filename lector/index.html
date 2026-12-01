@@ -2308,7 +2308,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 </script>
 <script>
 'use strict';
-const APP_VERSION='1.0';
+const APP_VERSION='1.0.1';
 /* ================= util ================= */
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2414,6 +2414,16 @@ async function blobToCover(blob){
   }catch(e){return null}
 }
 
+// remove título repetido no corpo (o leitor já mostra o título do capítulo)
+const LABEL_RE=/^(li[cç][aã]o|cap[ií]tulo|chapter|parte|part)\s+[\dIVXLC]+\.?$/i;
+function keyTitle(x){return (x||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/^(licao|capitulo|chapter|parte|part)\s+[\divxlc]+\b/,'').replace(/[^a-z]/g,'')}
+function dedupeTitle(paras,t){
+  const k=keyTitle(t);if(k.length<4)return;
+  for(let i=0;i<Math.min(3,paras.length);i++){
+    const p=paras[i];if(!p.h)continue;
+    if(keyTitle(p.t)===k){const lab=i>0&&LABEL_RE.test(paras[i-1].t.trim());paras.splice(lab?i-1:i,lab?2:1);return}
+  }
+}
 async function importEpub(file){
   const zip=await JSZip.loadAsync(file);
   const read=p=>{const f=zip.file(p)||zip.file(Object.keys(zip.files).find(k=>k.toLowerCase()===p.toLowerCase())||'');if(!f)throw new Error('Arquivo ausente no EPUB: '+p);return f};
@@ -2462,6 +2472,8 @@ async function importEpub(file){
     if(!paras.length)continue;
     let t=tocMap[item.href];
     if(!t){const h=paras.find(p=>p.h);t=h?h.t:''}
+    dedupeTitle(paras,t);
+    if(!paras.length)continue;
     chapters.push({title:(t||'').slice(0,140),paras});
   }
   if(!chapters.length)throw new Error('Nenhum texto encontrado neste EPUB.');
@@ -2491,7 +2503,7 @@ const ENH=(()=>{
   function cleanText(t){
     let n=0;
     t=t.replace(/[¹²³⁰-⁹]+/g,()=>{n++;return''});
-    t=t.replace(/(\p{Ll})(\d{1,3})(?=[\s,.;:!?…”"’»)\]]|$)/gu,(m,a)=>{n++;return a});
+    t=t.replace(/(?<!\d)(\p{Ll})(\d{1,3})(?=[\s,.;:!?…”"’»)\]]|$)/gu,(m,a)=>{n++;return a});
     t=t.replace(/([.,;:!?”"’»])(\d{1,3})(?=\s+[\p{Lu}“"«—–]|\s*$)/gu,(m,a)=>{n++;return a});
     return{t,n};
   }
