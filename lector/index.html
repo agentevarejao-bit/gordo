@@ -2308,7 +2308,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 </script>
 <script>
 'use strict';
-const APP_VERSION='1.0.1';
+const APP_VERSION='1.0.2';
 /* ================= util ================= */
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2609,14 +2609,15 @@ function detectLang(text){
   for(const x of w){if(P.has(x))pt++;if(E.has(x))en++}
   return en>pt*1.5?'en':'pt';
 }
+function withTimeout(p,ms,msg){let t;return Promise.race([p,new Promise((_,rej)=>{t=setTimeout(()=>rej(new Error(msg||'tempo esgotado')),ms)})]).finally(()=>clearTimeout(t))}
 async function importPdf(file,onStep){
   const lib=await loadPdfJs();
-  const pdf=await lib.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise;
+  const pdf=await withTimeout(lib.getDocument({data:new Uint8Array(await file.arrayBuffer()),disableFontFace:true,isEvalSupported:false,useSystemFonts:false}).promise,30000,'o PDF demorou demais para abrir');
   const N=pdf.numPages;const pages=[];let chars=0;
   for(let n=1;n<=N;n++){
     if(n%5===1)onStep&&onStep(`Lendo o PDF… página ${n} de ${N}`);
-    const page=await pdf.getPage(n);const vp=page.getViewport({scale:1});const tc=await page.getTextContent();
-    const items=tc.items.filter(it=>it.str&&it.str.trim()).map(it=>{const fs=Math.hypot(it.transform[2],it.transform[3])||it.height||10;return{s:it.str,x:it.transform[4],y:it.transform[5],w:it.width||it.str.length*fs*0.5,fs}});
+    let page,tc;try{page=await withTimeout(pdf.getPage(n),15000);tc=await withTimeout(page.getTextContent(),15000)}catch(e){console.warn('página ignorada',n,e);pages.push([]);continue}const vp=page.getViewport({scale:1});
+    const items=tc.items.filter(it=>it.str&&it.str.trim()).map(it=>{if(/^(\S ){2,}\S$/.test(it.str))it={...it,str:it.str.replace(/ /g,'')};const fs=Math.hypot(it.transform[2],it.transform[3])||it.height||10;return{s:it.str,x:it.transform[4],y:it.transform[5],w:it.width||it.str.length*fs*0.5,fs}});
     chars+=items.reduce((a,b)=>a+b.s.length,0);
     // duas colunas? (artigos) — itens de um lado e do outro do meio, poucos atravessando
     const W=vp.width,mid=W/2;let L=0,R=0,X=0;
@@ -2633,7 +2634,10 @@ async function importPdf(file,onStep){
       }
     }
     for(const ln of lines){ln.items.sort((a,b)=>a.x-b.x);let t='',end=null;
-      for(const it of ln.items){if(end!==null&&it.x-end>ln.fs*0.18&&!t.endsWith(' ')&&!it.s.startsWith(' '))t+=' ';t+=it.s;end=it.x+it.w}
+      // texto com espaçamento entre letras (L I Ç Ã O): só conta como espaço o vão bem maior que o normal
+      let thr=ln.fs*0.18;const singles=ln.items.filter(it=>it.s.trim().length===1).length;
+      if(ln.items.length>=4&&singles>=ln.items.length*0.6){const gs=[];for(let k=1;k<ln.items.length;k++)gs.push(ln.items[k].x-(ln.items[k-1].x+ln.items[k-1].w));const mg=median(gs.filter(g=>g>0));if(mg>0)thr=Math.max(thr,mg*1.7)}
+      for(const it of ln.items){if(end!==null&&it.x-end>thr&&!t.endsWith(' ')&&!it.s.startsWith(' '))t+=' ';t+=it.s;end=it.x+it.w}
       ln.t=t.replace(/\s+/g,' ').trim();ln.x=ln.items[0].x;ln.x1=end;ln.page=n}
     pages.push(lines.filter(l=>l.t));
   }
@@ -2648,7 +2652,7 @@ async function importPdf(file,onStep){
   const isNum=t=>/^[\divxlcdm\s.\-–—|]{1,12}$/i.test(t)&&/[\divx]/i.test(t);
   for(const pl of pages){
     for(let i=pl.length-1;i>=0;i--){const edge=i<2||i>=pl.length-2;const l=pl[i];
-      if(edge&&l.fs<=fsAll*1.15&&(isNum(l.t)||(freq.get(key(l.t))||0)>=minRep&&l.t.length<120&&key(l.t).length>2))pl.splice(i,1)}
+      const fq=freq.get(key(l.t))||0;if(edge&&l.fs<=fsAll*1.15&&(isNum(l.t)||(fq>=minRep||(fq>=3&&l.fs<fsAll*0.9))&&l.t.length<120&&key(l.t).length>2))pl.splice(i,1)}
   }
   const all=pages.flat();
   const bodyFs=median(all.map(l=>l.fs));const bodyX=median(all.map(l=>l.x));const lineW=median(all.map(l=>l.x1-l.x));
@@ -2670,7 +2674,7 @@ async function importPdf(file,onStep){
       const indent=l.x>bodyX+bodyFs*0.8&&l.x-bodyX<lineW*0.3;
       const newPara=(prev&&gap>lineGap*1.45)||(endsSent&&(indent||prevShort));
       if(newPara){flush();cur={t:l.t,page:l.page};continue}
-      if(/[\p{L}]-$/u.test(cur.t)&&/^[\p{Ll}]/u.test(l.t))cur.t=cur.t.slice(0,-1)+l.t;
+      if(/[\p{L}][-\u2010\u00AD]$/u.test(cur.t)&&/^[\p{Ll}]/u.test(l.t))cur.t=cur.t.slice(0,-1)+l.t;
       else cur.t+=' '+l.t;
     }
   }
@@ -2679,7 +2683,7 @@ async function importPdf(file,onStep){
   onStep&&onStep('Separando capítulos…');
   let bounds=[];
   try{
-    const outline=await pdf.getOutline();
+    const outline=await withTimeout(pdf.getOutline(),8000);
     if(outline&&outline.length>=2){
       for(const o of outline){let dest=o.dest;if(typeof dest==='string')dest=await pdf.getDestination(dest);if(!dest||!dest[0])continue;
         const pg=(await pdf.getPageIndex(dest[0]))+1;bounds.push({page:pg,title:(o.title||'').trim()})}
@@ -2705,7 +2709,7 @@ async function importPdf(file,onStep){
   let title='',author='';try{const md=await pdf.getMetadata();title=(md.info&&md.info.Title||'').trim();author=(md.info&&md.info.Author||'').trim();if(/^(anonymous|unknown|desconhecido|user|admin)$/i.test(author))author=''}catch(e){}
   if(!title||/^untitled|microsoft word|\.docx?$/i.test(title)){const h=paras.find(p=>p.h&&p.page<=2);title=h?h.t.slice(0,120):file.name.replace(/\.pdf$/i,'')}
   let cover=null;
-  try{const pg=await pdf.getPage(1);const v=pg.getViewport({scale:1});const sc=240/v.width;const vv=pg.getViewport({scale:sc});const c=document.createElement('canvas');c.width=vv.width;c.height=Math.min(vv.height,400);await pg.render({canvasContext:c.getContext('2d'),viewport:vv}).promise;cover=c.toDataURL('image/jpeg',.8)}catch(e){}
+  try{const pg=await pdf.getPage(1);const v=pg.getViewport({scale:1});const sc=240/v.width;const vv=pg.getViewport({scale:sc});const c=document.createElement('canvas');c.width=vv.width;c.height=Math.min(vv.height,400);const task=pg.render({canvasContext:c.getContext('2d'),viewport:vv});await withTimeout(task.promise,5000).catch(e=>{try{task.cancel()}catch(_){}throw e});cover=c.toDataURL('image/jpeg',.8)}catch(e){}
   const lang=detectLang(paras.slice(0,200).map(p=>p.t).join(' '));
   const id='b'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
   const total=chapters.reduce((s,c)=>s+c.paras.length,0);
