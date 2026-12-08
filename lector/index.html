@@ -2326,7 +2326,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 </script>
 <script>
 'use strict';
-const APP_VERSION='1.1.1';
+const APP_VERSION='1.2';
 /* ================= util ================= */
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2809,13 +2809,15 @@ async function importFileList(files){
 // link de importação: ?importar=arquivo.epub (arquivo publicado na pasta livros/ do app)
 async function importFromLink(){
   const q=new URLSearchParams(location.search);const name=q.get('importar');if(!name)return;
+  const pack=q.get('audio');
   history.replaceState(null,'',location.pathname);
   if(!/^[\w.\-]+\.(epub|pdf)$/i.test(name)){toast('Link de importação inválido');return}
   const done=await DB.get('kv','imp:'+name);
-  if(done&&S.books.some(b=>b.id===done)){await openBook(done);return}
+  const withPack=async()=>{if(pack&&/^[\w.\-]+$/.test(pack)&&S.book)await AB.importPack('livros/'+pack+'.audio/')};
+  if(done&&S.books.some(b=>b.id===done)){await openBook(done);await withPack();return}
   try{busy(true,'Baixando o livro…');const r=await fetch('livros/'+name,{cache:'no-store'});if(!r.ok)throw new Error('arquivo não encontrado ('+r.status+')');
     const blob=await r.blob();const f=new File([blob],name,{type:/\.pdf$/i.test(name)?'application/pdf':'application/epub+zip'});
-    const b=await importFileList([f]);if(b){await DB.put('kv',b.id,'imp:'+name);await openBook(b.id)}
+    const b=await importFileList([f]);if(b){await DB.put('kv',b.id,'imp:'+name);await openBook(b.id);await withPack()}
   }catch(e){busy(false);toast('Não consegui baixar o livro: '+e.message,4000)}
 }
 
@@ -3164,6 +3166,36 @@ const AB=(()=>{
     }finally{G.running=false;G.cancel=false;if(!TTS.playing)wake(false);renderSheet();try{renderLib()}catch(e){}}
   }
   function genStep(){}
+  // pacote de áudio pronto (gerado fora do aparelho): livros/<nome>.audio/manifest.json + chNNN.mp3
+  async function importPack(base){
+    if(G.running)return;const book=S.book,content=S.content;if(!book)return;
+    if(TTS.playing)stopTTS();
+    Object.assign(G,{running:true,cancel:false,mode:'download',bookId:book.id,done:0,total:0,pct:0,msg:''});wake(true);
+    if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
+    open();
+    try{
+      const r=await fetch(base+'manifest.json',{cache:'no-store'});if(!r.ok)throw new Error('pacote não encontrado ('+r.status+')');
+      const man=await r.json();
+      if(man.nch!==content.chapters.length||man.chapters.some(c=>!content.chapters[c.ch]||content.chapters[c.ch].paras.length!==c.np))throw new Error('o áudio não corresponde a esta versão do livro');
+      if(book.audio&&book.audio.voice!==man.voice)await removeAll(book,true);
+      const info=book.audio||{engine:man.engine,voice:man.voice,chs:[],dur:0,bytes:0};
+      const todo=man.chapters.filter(c=>!info.chs.includes(c.ch));G.total=todo.length;renderSheet();
+      for(const c of todo){
+        if(G.cancel)throw new Error('cancelado');
+        G.ch=c.ch;renderSheet();
+        const res=await fetch(base+c.file);if(!res.ok)throw new Error('falha ao baixar o capítulo ('+res.status+')');
+        const blob=new Blob([await res.arrayBuffer()],{type:'audio/mpeg'});
+        await DB.put('audio',{id:key(book.id,c.ch),bookId:book.id,ch:c.ch,engine:man.engine,voice:man.voice,dur:c.dur,bytes:blob.size,segs:c.segs,blob,at:Date.now()});
+        info.chs.push(c.ch);info.chs.sort((a,b)=>a-b);info.dur+=c.dur;info.bytes+=blob.size;info.at=Date.now();
+        book.audio=info;await DB.put('books',book);G.done++;G.pct=G.done/G.total;renderSheet();
+      }
+      info.complete=content.chapters.every((c,i)=>c.skip||info.chs.includes(i));book.audio=info;await DB.put('books',book);
+      toast('Audiolivro pronto 🎧',2600);
+    }catch(e){
+      if(e.message==='cancelado')toast('Download pausado. Abra o link de novo para continuar.',3200);
+      else toast('Não consegui baixar o áudio: '+e.message,5000);
+    }finally{G.running=false;G.cancel=false;G.mode='';if(!TTS.playing)wake(false);renderSheet();try{renderLib()}catch(e){}}
+  }
   async function removeAll(book,silent){
     for(let i=0;i<(book.chapters||[]).length;i++){try{await DB.del('audio',key(book.id,i))}catch(e){}}
     if(P.ch>=0&&S.book&&S.book.id===book.id){stopLocal();P.rec=null;P.ch=-1}
@@ -3286,10 +3318,10 @@ const AB=(()=>{
     if(en&&pick==='neural')pick='cloud';
     let h='';
     if(G.running&&G.bookId===b.id){
-      h+=`<div class="note" style="margin-top:0;color:var(--ink);font-size:14px">Gerando o capítulo ${G.done+1} de ${G.total}${G.msg?' · '+G.msg:''}</div>
+      h+=`<div class="note" style="margin-top:0;color:var(--ink);font-size:14px">${G.mode==='download'?'Baixando':'Gerando'} o capítulo ${G.done+1} de ${G.total}${G.msg?' · '+G.msg:''}</div>
       <div class="bar" style="height:6px;margin:12px 0"><i style="width:${(G.pct*100).toFixed(1)}%"></i></div>
       <div class="note">${Math.round(G.pct*100)}% · mantenha o LECTOR aberto e a tela ligada. Os capítulos prontos já podem ser ouvidos.</div>
-      <button class="btn2" id="abStop" style="width:100%;height:46px;margin-top:14px">Pausar geração</button>`;
+      <button class="btn2" id="abStop" style="width:100%;height:46px;margin-top:14px">${G.mode==='download'?'Pausar download':'Pausar geração'}</button>`;
     }else{
       const done=a?a.chs.length:0,need=chs.filter(c=>!c.skip).length;
       if(a){
@@ -3324,7 +3356,7 @@ const AB=(()=>{
     if(t.id==='abShare'){shareFile();return}
     if(t.id==='abDel'){ask('Apagar o áudio?','O texto, os destaques e o progresso continuam. Só o áudio gerado será apagado.','Apagar').then(ok=>{if(ok)removeAll(S.book).then(renderSheet)});return}
   }
-  return{generate,usable,play,tick,saveResume,seek,chapter,setRate,open,onClick,renderSheet,removeAll,G,P,isActive:()=>P.active,fmtDur};
+  return{generate,importPack,usable,play,tick,saveResume,seek,chapter,setRate,open,onClick,renderSheet,removeAll,G,P,isActive:()=>P.active,fmtDur};
 })();
 
 let voiceEl=null;
