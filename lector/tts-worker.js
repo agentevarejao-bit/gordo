@@ -19,13 +19,28 @@ async function fetchCached(url,onProgress){
   try{const c=await caches.open(CACHE);await c.put(url,new Response(blob))}catch(e){}
   return blob;
 }
-function phonemize(text){
+// fonemizador (espeak-ng): os arquivos (18 MB de dados) são baixados uma única vez,
+// guardados no aparelho e reaproveitados em memória entre as frases
+let phonData=null,phonMod=null,phonLoading=null;
+function phonAssets(){
+  if(phonData&&phonMod)return Promise.resolve();
+  if(!phonLoading)phonLoading=(async()=>{
+    const [w,d]=await Promise.all([fetchCached(PHON+'.wasm'),fetchCached(PHON+'.data')]);
+    phonMod=await WebAssembly.compile(await w.arrayBuffer());
+    phonData=await d.arrayBuffer();
+  })().catch(e=>{phonLoading=null;throw e});
+  return phonLoading;
+}
+async function phonemize(text){
+  await phonAssets();
   return new Promise((resolve,reject)=>{
-    let done=false;const t=setTimeout(()=>{if(!done)reject(new Error('fonemizador sem resposta'))},20000);
+    let done=false;const t=setTimeout(()=>{if(!done){done=true;reject(new Error('fonemizador sem resposta'))}},30000);
     createPiperPhonemize({
       print:l=>{if(done)return;try{const ids=JSON.parse(l).phoneme_ids;done=true;clearTimeout(t);resolve(ids)}catch(e){}},
       printErr:()=>{},
-      locateFile:f=>f.endsWith('.wasm')?PHON+'.wasm':f.endsWith('.data')?PHON+'.data':f
+      locateFile:f=>f.endsWith('.wasm')?PHON+'.wasm':f.endsWith('.data')?PHON+'.data':f,
+      getPreloadedPackage:()=>phonData,
+      instantiateWasm:(imports,cb)=>{WebAssembly.instantiate(phonMod,imports).then(inst=>cb(inst)).catch(e=>{if(!done){done=true;clearTimeout(t);reject(e)}});return{}}
     }).then(m=>m.callMain(['-l',(cfg.espeak&&cfg.espeak.voice)||'pt-br','--input',JSON.stringify([{text}]),'--espeak_data','/espeak-ng-data'])).catch(e=>{if(!done){done=true;clearTimeout(t);reject(e)}});
   });
 }
@@ -53,6 +68,7 @@ self.onmessage=async e=>{
       if(!model)throw lastErr||new Error('voz não encontrada');
       postMessage({type:'progress',id:m.id,loaded:1,total:1,phase:'preparando'});
       session=await ort.InferenceSession.create(await model.arrayBuffer(),{executionProviders:['wasm']});
+      await phonAssets();
       postMessage({type:'ready',id:m.id,cfg:{space:spaceId(),skip:skipIds()}});return;
     }
     if(m.type==='synth'){
@@ -70,8 +86,9 @@ self.onmessage=async e=>{
       postMessage({type:'audio',id:m.id,pcm,sr:cfg.audio.sample_rate,ids},[pcm.buffer]);return;
     }
     if(m.type==='ipa'){ // pronúncia de várias palavras numa língua (ex.: en-us)
+      await phonAssets();
       const out=await new Promise((resolve,reject)=>{const res=[];const t=setTimeout(()=>resolve(res),30000);
-        createPiperPhonemize({print:l=>{try{res.push(JSON.parse(l).phonemes.join(''))}catch(e){res.push('')}if(res.length>=m.words.length){clearTimeout(t);resolve(res)}},printErr:()=>{},
+        createPiperPhonemize({getPreloadedPackage:()=>phonData,instantiateWasm:(imports,cb)=>{WebAssembly.instantiate(phonMod,imports).then(i=>cb(i)).catch(reject);return{}},print:l=>{try{res.push(JSON.parse(l).phonemes.join(''))}catch(e){res.push('')}if(res.length>=m.words.length){clearTimeout(t);resolve(res)}},printErr:()=>{},
           locateFile:f=>f.endsWith('.wasm')?PHON+'.wasm':f.endsWith('.data')?PHON+'.data':f})
         .then(mod=>mod.callMain(['-l',m.lang,'--input',JSON.stringify(m.words.map(text=>({text}))),'--espeak_data','/espeak-ng-data'])).catch(reject)});
       postMessage({type:'ipa',id:m.id,ipa:out});return;
