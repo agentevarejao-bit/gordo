@@ -2325,7 +2325,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 </script>
 <script>
 'use strict';
-const APP_VERSION='1.0.3';
+const APP_VERSION='1.0.4';
 /* ================= util ================= */
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2788,6 +2788,9 @@ $('#filters').addEventListener('click',e=>{const c=e.target.closest('.chip');if(
 $('#importBtn').onclick=()=>$('#fileIn').click();
 $('#fileIn').onchange=async e=>{
   const files=Array.from(e.target.files||[]);e.target.value='';if(!files.length)return;
+  await importFileList(files);
+};
+async function importFileList(files){
   let ok=0,last;
   for(const [i,f] of files.entries()){
     busy(true,files.length>1?`Importando ${i+1} de ${files.length}…`:'Importando “'+f.name.replace(/\.(epub|pdf)$/i,'')+'”…');
@@ -2799,7 +2802,20 @@ $('#fileIn').onchange=async e=>{
   if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
   await refreshLib();
   if(ok){const e=last&&last.enhanced;toast(ok===1&&e?'Livro importado e aprimorado ✓':(ok===1?'Livro importado':ok+' livros importados'),2400)}
-};
+  return ok?last:null;
+}
+// link de importação: ?importar=arquivo.epub (arquivo publicado na pasta livros/ do app)
+async function importFromLink(){
+  const q=new URLSearchParams(location.search);const name=q.get('importar');if(!name)return;
+  history.replaceState(null,'',location.pathname);
+  if(!/^[\w.\-]+\.(epub|pdf)$/i.test(name)){toast('Link de importação inválido');return}
+  const done=await DB.get('kv','imp:'+name);
+  if(done&&S.books.some(b=>b.id===done)){await openBook(done);return}
+  try{busy(true,'Baixando o livro…');const r=await fetch('livros/'+name,{cache:'no-store'});if(!r.ok)throw new Error('arquivo não encontrado ('+r.status+')');
+    const blob=await r.blob();const f=new File([blob],name,{type:/\.pdf$/i.test(name)?'application/pdf':'application/epub+zip'});
+    const b=await importFileList([f]);if(b){await DB.put('kv',b.id,'imp:'+name);await openBook(b.id)}
+  }catch(e){busy(false);toast('Não consegui baixar o livro: '+e.message,4000)}
+}
 
 /* ================= views ================= */
 function show(v){
@@ -3809,6 +3825,7 @@ function endReview(){
   try{await loadSettings();await refreshLib();await MEM.load();
     const last=await DB.get('kv','lastBook');
     if(last&&S.books.some(b=>b.id===last))await openBook(last,false);else renderReader();
+    await importFromLink();
     if(S.settings.engine==='neural')NEURAL.status().then(ok=>{if(ok)NEURAL.init().catch(()=>{})});
   }catch(e){console.error(e);toast('Erro ao abrir o armazenamento local: '+e.message,5000)}
 })();
