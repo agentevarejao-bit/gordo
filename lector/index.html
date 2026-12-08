@@ -227,6 +227,7 @@ body.imm .toast{bottom:calc(var(--sab) + 136px)}
 </nav>
 
 <div class="scrim" id="scrim"></div>
+<div class="sheet" id="abSheet"><div class="grab"></div><h3>Audiolivro</h3><div id="abBody"></div></div>
 <div class="sheet" id="tocSheet"><div class="grab"></div><h3>Sumário</h3><div id="enhRow"></div><div id="tocList"></div></div>
 <div class="sheet" id="enhSheet"><div class="grab"></div><h3>Livro aprimorado</h3><div id="enhSum" class="note" style="font-size:14px;color:var(--ink);margin-top:0"></div>
   <div class="sub" style="margin:14px 0 4px">Nomes estrangeiros · a voz lê como está escrito à direita</div><div id="enhNames"></div>
@@ -2325,7 +2326,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 </script>
 <script>
 'use strict';
-const APP_VERSION='1.0.4';
+const APP_VERSION='1.1';
 /* ================= util ================= */
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2343,14 +2344,14 @@ document.querySelectorAll('.sheet').forEach(sh=>sh.addEventListener('click',e=>e
   openSheet('#askSheet')})}
 /* ================= storage (IndexedDB) ================= */
 const DB=(()=>{let db=null,opening=null,mem=null;
-  function open(){return new Promise((res,rej)=>{let r;try{r=indexedDB.open('lector',2)}catch(e){return rej(e)}
-    r.onupgradeneeded=()=>{const d=r.result;for(const n of ['books','content'])if(!d.objectStoreNames.contains(n))d.createObjectStore(n,{keyPath:'id'});if(!d.objectStoreNames.contains('kv'))d.createObjectStore('kv');for(const n of ['marks','cards','revlog'])if(!d.objectStoreNames.contains(n))d.createObjectStore(n,{keyPath:'id'})};
+  function open(){return new Promise((res,rej)=>{let r;try{r=indexedDB.open('lector',3)}catch(e){return rej(e)}
+    r.onupgradeneeded=()=>{const d=r.result;for(const n of ['books','content'])if(!d.objectStoreNames.contains(n))d.createObjectStore(n,{keyPath:'id'});if(!d.objectStoreNames.contains('kv'))d.createObjectStore('kv');for(const n of ['marks','cards','revlog','audio'])if(!d.objectStoreNames.contains(n))d.createObjectStore(n,{keyPath:'id'})};
     r.onsuccess=()=>{const d=r.result;d.onclose=()=>{if(db===d)db=null};d.onversionchange=()=>{d.close();if(db===d)db=null};res(d)};
     r.onerror=()=>rej(r.error);r.onblocked=()=>rej(new Error('armazenamento bloqueado'))})}
   async function getDB(){if(db)return db;if(!opening)opening=open().then(d=>{db=d;opening=null;return d},e=>{opening=null;throw e});return opening}
   function run(d,store,mode,fn){return new Promise((res,rej)=>{const t=d.transaction(store,mode);const s=t.objectStore(store);let out;const r=fn(s);if(r)r.onsuccess=()=>{out=r.result};t.oncomplete=()=>res(out);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error||new Error('transação abortada'))})}
   // memória de emergência, se o navegador não oferecer armazenamento
-  function memRun(store,mode,fn){mem=mem||{books:new Map(),content:new Map(),kv:new Map(),marks:new Map(),cards:new Map(),revlog:new Map()};const m=mem[store];
+  function memRun(store,mode,fn){mem=mem||{books:new Map(),content:new Map(),kv:new Map(),marks:new Map(),cards:new Map(),revlog:new Map(),audio:new Map()};const m=mem[store];
     const fake={get:k=>({result:m.get(k)}),getAll:()=>({result:[...m.values()]}),put:(v,k)=>{m.set(k!==undefined?k:v.id,v);return{result:k}},delete:k=>{m.delete(k);return{result:undefined}}};
     const r=fn(fake);return Promise.resolve(r?r.result:undefined)}
   async function tx(store,mode,fn){
@@ -2770,7 +2771,7 @@ function renderLib(){
       <div class="book-info">
         <div class="book-t">${esc(b.title)}</div>
         <div class="book-a">${esc(b.author||'Autor desconhecido')}</div>
-        <div class="prog"><div class="bar"><i style="width:${(b.progress*100).toFixed(1)}%"></i></div><div class="pct">${b.finishedAt?'Lido':fmtPct(b.progress)}</div></div>
+        <div class="prog"><div class="bar"><i style="width:${(b.progress*100).toFixed(1)}%"></i></div><div class="pct">${b.audio&&b.audio.chs.length?'🎧 ':''}${b.finishedAt?'Lido':fmtPct(b.progress)}</div></div>
       </div>
       <button class="more" data-del="${b.id}" aria-label="Excluir"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
     </div>`).join('');
@@ -2780,6 +2781,7 @@ $('#books').addEventListener('click',async e=>{
   if(del){e.stopPropagation();const b=S.books.find(x=>x.id===del.dataset.del);
     if(await ask('Excluir livro?',`“${b.title}” e o progresso de leitura serão apagados deste aparelho. Isso não pode ser desfeito.`,'Excluir')){
       if(S.book&&S.book.id===b.id){stopTTS();S.book=null;S.content=null;renderReader()}
+      for(let i=0;i<(b.chapters||[]).length;i++){try{await DB.del('audio',b.id+':'+i)}catch(_){}}
       await DB.del('books',b.id);await DB.del('content',b.id);refreshLib();toast('Livro excluído')}
     return}
   const card=e.target.closest('.book');if(card)openBook(card.dataset.id);
@@ -3016,8 +3018,9 @@ const NEURAL=(()=>{
     return pr}
   async function remove(v){await call({type:'remove',urls:(v||cur()).urls});if(!v||v.id===loadedId){ready=false;readyP=null;loadedId=null;cache.clear()}}
   function wordsFromPcm(text,pcm,sr,rate){return words(text,[],pcm,sr,rate)}
+  async function raw(spoken,masked){await init();const m=await call({type:'synth',text:spoken,rate:1});return{pcm:m.pcm,sr:m.sr,words:words(masked,m.ids,m.pcm,m.sr,1)}}
   async function ipa(words,lang){const m=await call({type:'ipa',words,lang});return m.ipa}
-  return{VOICES,cur,status,init,get,remove,ipa,wordsFromPcm,isReady:()=>ready&&loadedId===cur().id};
+  return{VOICES,cur,status,init,get,raw,remove,ipa,wordsFromPcm,isReady:()=>ready&&loadedId===cur().id};
 })();
 
 /* ================= voz premium (Google Chirp 3 HD, na nuvem) ================= */
@@ -3032,7 +3035,7 @@ const CLOUD=(()=>{
   function addUsage(n){const m=month();if(!S.settings.gusage||S.settings.gusage.m!==m)S.settings.gusage={m,c:0};S.settings.gusage.c+=n;clearTimeout(addUsage.t);addUsage.t=setTimeout(saveSettings,1500)}
   let rateOk=true;const mem=new Map();let actx=null;
   function hash(str){let h=2166136261;for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619)}return (h>>>0).toString(36)+str.length}
-  async function fetchAudio(text,rate){
+  async function fetchAudio(text,rate,noPut){
     const key=(S.settings.gkey||'').trim();if(!key)throw new Error('falta a chave do Google');
     const ck='https://lector.local/tts/'+hash(voiceName()+'|'+rate+'|'+text);
     try{const c=await caches.open(CACHE);const hit=await c.match(ck);if(hit)return{blob:await hit.blob(),playRate:+(hit.headers.get('x-play-rate')||1)}}catch(e){}
@@ -3047,7 +3050,7 @@ const CLOUD=(()=>{
     const j=await res.json();addUsage(text.length);
     const bin=atob(j.audioContent);const u8=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);
     const blob=new Blob([u8],{type:'audio/mpeg'});
-    try{const c=await caches.open(CACHE);await c.put(ck,new Response(blob,{headers:{'x-play-rate':String(playRate)}}))}catch(e){}
+    if(!noPut)try{const c=await caches.open(CACHE);await c.put(ck,new Response(blob,{headers:{'x-play-rate':String(playRate)}}))}catch(e){}
     return{blob,playRate};
   }
   function errMsg(t,st){try{const m=JSON.parse(t).error.message;if(/API key not valid/i.test(m))return 'chave inválida';if(/billing/i.test(m))return 'ative o faturamento no Google Cloud';if(/has not been used|disabled/i.test(m))return 'ative a API Text-to-Speech no projeto';if(/referer|referrer/i.test(m))return 'a chave não permite este site';return m.slice(0,120)}catch(e){return 'erro '+st}}
@@ -3070,7 +3073,258 @@ const CLOUD=(()=>{
   }
   async function test(){const r=await get('Olá! Esta é a voz premium do LECTOR. Ficou natural?',1);return r}
   async function clearCache(){try{await caches.delete(CACHE)}catch(e){}mem.clear()}
-  return{NAMES,FREE,get,usage,test,clearCache,voiceName};
+  async function raw(spoken){const r=await fetchAudio(spoken,1,true);return r.blob}
+  return{NAMES,FREE,get,raw,usage,test,clearCache,voiceName};
+})();
+
+/* ================= audiolivro (áudio gerado e salvo, um MP3 por capítulo) ================= */
+const AB=(()=>{
+  const SR=24000,KBPS=48;
+  let worker=null,wseq=0;const wp=new Map();
+  function W(){if(!worker){worker=new Worker('ab-worker.js');worker.onmessage=e=>{const m=e.data;const p=wp.get(m.id);if(!p)return;wp.delete(m.id);m.type==='error'?p.rej(new Error(m.message)):p.res(m)};
+    worker.onerror=()=>{for(const p of wp.values())p.rej(new Error('falha no codificador de áudio'));wp.clear();worker=null}}return worker}
+  function call(msg,tr){return new Promise((res,rej)=>{const id=++wseq;wp.set(id,{res,rej});W().postMessage({...msg,id},tr||[])})}
+  let octx=null;
+  async function decode(blob){
+    const ab=await blob.arrayBuffer();
+    if(!octx){const C=window.OfflineAudioContext||window.webkitOfflineAudioContext;octx=new C(1,SR,SR)}
+    const buf=await new Promise((res,rej)=>{try{const p=octx.decodeAudioData(ab,res,rej);if(p&&p.then)p.then(res,rej)}catch(e){rej(e)}});
+    return new Float32Array(buf.getChannelData(0));
+  }
+  function resample(x,from,to){if(from===to)return x;const n=Math.round(x.length*to/from),y=new Float32Array(n),r=from/to;
+    for(let i=0;i<n;i++){const t=i*r,j=Math.floor(t),f=t-j;y[i]=(x[j]||0)*(1-f)+(x[j+1]||0)*f}return y}
+  async function synth(engine,sp){
+    if(engine==='cloud'){const pcm=await decode(await CLOUD.raw(sp.spoken));return{pcm,words:NEURAL.wordsFromPcm(sp.masked,pcm,SR,1)}}
+    const r=await NEURAL.raw(sp.spoken,sp.masked);return{pcm:resample(r.pcm,r.sr,SR),words:r.words}
+  }
+  const key=(id,ch)=>id+':'+ch;
+  const norm=t=>(t||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');
+  function chapterChars(c){return c.paras.reduce((s,p)=>s+p.t.length,0)+c.title.length}
+  function voiceLabel(engine){return engine==='cloud'?'Premium · '+(S.settings.gvoice||'Kore'):'Natural · '+NEURAL.cur().name}
+  /* ---------- geração ---------- */
+  const G={running:false,cancel:false,bookId:null,ch:0,done:0,total:0,msg:''};
+  async function genChapter(book,content,ch,engine,onStep){
+    const c=content.chapters[ch];const segs=[];const chunks=[];let samples=0;
+    await call({type:'start',sr:SR,kbps:KBPS});
+    const push=async pcm=>{const copy=new Float32Array(pcm);samples+=copy.length;const m=await call({type:'push',pcm:copy},[copy.buffer]);for(const x of m.chunks)chunks.push(x)};
+    const silence=sec=>push(new Float32Array(Math.round(sec*SR)));
+    await silence(0.35);
+    // o título do capítulo é anunciado, se o texto não começa por ele
+    const first=c.paras.find(p=>p.t.trim());
+    if(c.title&&(!first||norm(first.t)!==norm(c.title))){
+      const sp=spokenOf(c.title.replace(/^\s*(\d+|[IVXLC]+)\s*[.:·)\-–—]\s*/,''));
+      if(sp.spoken.trim()){const t0=samples/SR;const r=await synth(engine,sp);await push(r.pcm);segs.push({p:-1,s:0,t0:+t0.toFixed(2),t1:+(samples/SR).toFixed(2),w:[]});await silence(0.9)}
+    }
+    const items=[];
+    for(let p=0;p<c.paras.length;p++){const para=c.paras[p];const ss=sentences(para.t);
+      for(let s=0;s<ss.length;s++){const text=para.t.slice(ss[s].start,ss[s].end);const sp=spokenOf(text);if(sp.spoken.trim())items.push({p,s,text,sp,last:s===ss.length-1,h:!!para.h})}}
+    const ahead=engine==='cloud'?3:1,pend=new Map();
+    const getR=i=>{if(!pend.has(i)){const pr=synth(engine,items[i].sp);pr.catch(()=>{});pend.set(i,pr)}return pend.get(i)};
+    for(let i=0;i<items.length;i++){
+      if(G.cancel)throw new Error('cancelado');
+      for(let k=i;k<Math.min(items.length,i+ahead);k++)getR(k);
+      const it=items[i];const r=await getR(i);pend.delete(i);
+      const t0=samples/SR;await push(r.pcm);const t1=samples/SR;
+      segs.push({p:it.p,s:it.s,t0:+t0.toFixed(2),t1:+t1.toFixed(2),w:(r.words||[]).map(w=>[w.a,w.b,+(t0+w.start).toFixed(2),+(t0+w.end).toFixed(2)])});
+      await silence(it.last?(it.h?0.75:0.5):0.18);
+      onStep&&onStep(it.text.length);
+    }
+    await silence(0.8);
+    const end=await call({type:'end'});for(const x of end.chunks)chunks.push(x);
+    const blob=new Blob(chunks,{type:'audio/mpeg'});
+    const rec={id:key(book.id,ch),bookId:book.id,ch,engine,voice:voiceLabel(engine),dur:+(samples/SR).toFixed(2),bytes:blob.size,segs,blob,at:Date.now()};
+    await DB.put('audio',rec);
+    return rec;
+  }
+  async function generate(engine){
+    if(G.running)return;
+    const book=S.book,content=S.content;if(!book)return;
+    if(TTS.playing)stopTTS();
+    const chs=content.chapters;
+    const info=book.audio&&book.audio.engine===engine?book.audio:{engine,voice:voiceLabel(engine),chs:[],dur:0,bytes:0};
+    if(book.audio&&book.audio.engine!==engine){await removeAll(book,true)}
+    const todo=[];for(let i=0;i<chs.length;i++)if(!chs[i].skip&&!info.chs.includes(i))todo.push(i);
+    const totalChars=todo.reduce((s,i)=>s+chapterChars(chs[i]),0);let doneChars=0;
+    Object.assign(G,{running:true,cancel:false,bookId:book.id,done:0,total:todo.length,pct:0,msg:''});
+    wake(true);if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
+    renderSheet();
+    try{
+      if(engine==='neural')await NEURAL.init(m=>{G.msg=m.total?'Baixando voz '+Math.round(m.loaded/m.total*100)+'%':'Carregando voz…';renderSheet()});
+      for(const ch of todo){
+        G.ch=ch;G.msg='';renderSheet();
+        const rec=await genChapter(book,content,ch,engine,n=>{doneChars+=n;G.pct=totalChars?doneChars/totalChars:1;if(!genStep.t||Date.now()-genStep.t>400){genStep.t=Date.now();renderSheet()}});
+        info.chs.push(ch);info.chs.sort((a,b)=>a-b);info.dur+=rec.dur;info.bytes+=rec.bytes;info.voice=rec.voice;info.at=Date.now();
+        book.audio=info;await DB.put('books',book);G.done++;
+      }
+      info.complete=chs.every((c,i)=>c.skip||info.chs.includes(i));book.audio=info;await DB.put('books',book);
+      toast(info.complete?'Audiolivro pronto 🎧':'Geração concluída',2600);
+    }catch(e){
+      if(e.message==='cancelado')toast('Geração pausada. Toque em “Continuar” para retomar.',3000);
+      else toast('A geração parou: '+e.message+'. O que já foi gerado está salvo.',5500);
+    }finally{G.running=false;G.cancel=false;if(!TTS.playing)wake(false);renderSheet();try{renderLib()}catch(e){}}
+  }
+  function genStep(){}
+  async function removeAll(book,silent){
+    for(let i=0;i<(book.chapters||[]).length;i++){try{await DB.del('audio',key(book.id,i))}catch(e){}}
+    if(P.ch>=0&&S.book&&S.book.id===book.id){stopLocal();P.rec=null;P.ch=-1}
+    delete book.audio;await DB.put('books',book);
+    if(!silent)toast('Áudio apagado');
+  }
+  /* ---------- reprodução ---------- */
+  const P={active:false,rec:null,ch:-1,url:null,idx:-1,tok:0,resume:null,lastWord:null,saveT:0};
+  function usable(ch){const b=S.book;return !!(b&&b.audio&&S.settings.useAB!==false&&b.audio.chs.includes(ch)&&!(G.running&&G.bookId===b.id&&G.ch===ch))}
+  function stopLocal(){P.active=false;cancelAnimationFrame(P.raf)}
+  function segAt(t){const sg=P.rec.segs;let lo=0,hi=sg.length-1,ans=-1;while(lo<=hi){const m=(lo+hi)>>1;if(sg[m].t0<=t+0.02){ans=m;lo=m+1}else hi=m-1}return ans}
+  function startTime(rec){
+    if(P.resume&&P.resume.ch===TTS.ch&&P.resume.p===TTS.p&&P.resume.s===TTS.s){const t=P.resume.t;P.resume=null;return t}
+    P.resume=null;
+    if(TTS.p===0&&TTS.s===0)return 0;
+    const sg=rec.segs.find(x=>x.p>TTS.p||(x.p===TTS.p&&x.s>=TTS.s));return sg?Math.max(0,sg.t0-0.05):0;
+  }
+  async function play(){
+    const tok=P.tok=++TTS.token;
+    let rec=P.rec&&P.rec.id===key(S.book.id,TTS.ch)?P.rec:null;
+    if(!rec){try{rec=await DB.get('audio',key(S.book.id,TTS.ch))}catch(e){rec=null}}
+    if(tok!==TTS.token||!TTS.playing)return;
+    if(!rec){P.ch=-1;P.rec=null;const au=S.book.audio;if(au){au.chs=au.chs.filter(x=>x!==TTS.ch);au.complete=false;DB.put('books',S.book)}speakCurrent();return}
+    if(!P.url||P.urlId!==rec.id){if(P.url)URL.revokeObjectURL(P.url);P.rec=rec;P.ch=TTS.ch;P.url=URL.createObjectURL(rec.blob);P.urlId=rec.id}
+    if(S.ch!==TTS.ch)renderChapter(TTS.ch,TTS.p);
+    const a=voiceAudio();a.onended=null;a.onerror=null;
+    if(!a._abT){a._abT=1;a.addEventListener('timeupdate',()=>tick(false))}
+    const t=startTime(rec);
+    if(a.src!==P.url){a.src=P.url;await new Promise(r=>{a.addEventListener('loadedmetadata',r,{once:true});setTimeout(r,3000)})}
+    if(tok!==TTS.token)return;
+    try{a.currentTime=t}catch(e){}
+    try{a.playbackRate=S.settings.rate;if('preservesPitch' in a)a.preservesPitch=true}catch(e){}
+    a.onended=()=>{if(tok!==TTS.token)return;nextChapter()};
+    a.onerror=()=>{if(tok!==TTS.token)return;P.rec=null;P.ch=-1;stopTTS();toast('Não consegui tocar o áudio deste capítulo.')};
+    P.active=true;P.idx=-1;P.lastWord=null;
+    media();
+    a.play().then(()=>{TTS.everStarted=true}).catch(()=>{if(tok!==TTS.token)return;stopTTS();toast('Toque ▶ de novo para ouvir.')});
+    const loop=()=>{if(!P.active||tok!==TTS.token)return;tick(true);P.raf=requestAnimationFrame(loop)};
+    P.raf=requestAnimationFrame(loop);
+  }
+  function tick(visual){
+    if(!P.active||!P.rec)return;
+    const a=voiceAudio();const t=a.currentTime;
+    if(sleepDue()){stopTTS();setSleep('off');toast('Temporizador: narração pausada');return}
+    const i=segAt(t);if(i<0)return;const sg=P.rec.segs[i];
+    if(i!==P.idx){
+      P.idx=i;P.lastWord=null;
+      if(sg.p>=0){TTS.p=sg.p;TTS.s=sg.s;
+        if(Date.now()-P.saveT>1500){P.saveT=Date.now();savePos(TTS.ch,TTS.p)}
+        if(document.visibilityState==='visible'&&S.ch===TTS.ch){
+          const el=paraEl(sg.p);const node=textNodeOf(el);const sn=sentences(S.content.chapters[TTS.ch].paras[sg.p].t)[sg.s];
+          document.querySelectorAll('#text .cur').forEach(x=>x!==el&&x.classList.remove('cur'));
+          if(el){el.classList.add('cur');followTo(el)}
+          if(node&&sn){setHL('sent',node,sn.start,sn.end);setHL('word')}
+        }
+        updateInfo();
+      }
+    }
+    if(visual&&sg.p>=0&&document.visibilityState==='visible'&&S.ch===TTS.ch){
+      const tt=t-0.06;let w=null;for(const x of sg.w){if(tt<x[3]){w=x;break}}
+      if(tt>=sg.t0&&!w&&sg.w.length)w=sg.w[sg.w.length-1];
+      if(w&&w!==P.lastWord){P.lastWord=w;const el=paraEl(sg.p);const node=textNodeOf(el);const sn=sentences(S.content.chapters[TTS.ch].paras[sg.p].t)[sg.s];if(node&&sn)setWord(node,sn.start+w[0],sn.start+w[1])}
+    }
+  }
+  function nextChapter(){
+    const chs=S.content.chapters;let n=TTS.ch+1;while(n<chs.length&&chs[n].skip)n++;
+    savePos(TTS.ch,chs[TTS.ch].paras.length-1);
+    if(n>=chs.length){stopTTS();toast('Fim do livro');return}
+    TTS.ch=n;TTS.p=0;TTS.s=0;P.resume=null;
+    if(TTS.sleep==='chapter'){renderChapter(n,0);savePos(n,0);stopTTS();setSleep('off');toast('Fim do capítulo: narração pausada');return}
+    renderChapter(n,0);savePos(n,0);
+    P.active=false;speakCurrent();
+  }
+  function saveResume(){if(!P.active)return;const a=voiceAudio();P.resume={ch:TTS.ch,p:TTS.p,s:TTS.s,t:Math.max(0,a.currentTime-0.3)};stopLocal()}
+  function seek(dt){if(!P.active)return;const a=voiceAudio();try{a.currentTime=Math.max(0,Math.min((a.duration||P.rec.dur)-0.2,a.currentTime+dt))}catch(e){}P.idx=-1;tick(true)}
+  function chapter(d){
+    if(!S.book)return;const a=voiceAudio();
+    if(d<0&&P.active&&a.currentTime>5){try{a.currentTime=0}catch(e){}P.idx=-1;return}
+    goChapter(Math.max(0,Math.min(S.content.chapters.length-1,TTS.ch+d)));
+  }
+  function setRate(r){if(P.active){try{voiceAudio().playbackRate=r}catch(e){}return true}return false}
+  let mediaInit=false;
+  function media(){
+    if(!('mediaSession' in navigator))return;
+    try{
+      const art=S.book.cover?[{src:S.book.cover,sizes:'240x360',type:S.book.cover.startsWith('data:image/png')?'image/png':'image/jpeg'}]:[];
+      navigator.mediaSession.metadata=new MediaMetadata({title:S.content.chapters[TTS.ch].title||S.book.title,artist:S.book.author||'LECTOR',album:S.book.title,artwork:art});
+      if(!mediaInit){mediaInit=true;const h=(n,f)=>{try{navigator.mediaSession.setActionHandler(n,f)}catch(e){}};
+        h('play',()=>{if(!TTS.playing)playTTS()});h('pause',()=>{if(TTS.playing)stopTTS()});
+        h('seekbackward',()=>seek(-15));h('seekforward',()=>seek(30));
+        h('previoustrack',()=>chapter(-1));h('nexttrack',()=>chapter(1))}
+    }catch(e){}
+  }
+  /* ---------- exportar ---------- */
+  let prepared=null;
+  const safe=t=>(t||'audiolivro').replace(/[\\/:*?"<>|]+/g,' ').replace(/\s+/g,' ').trim().slice(0,80);
+  async function prepare(which){
+    const b=S.book;if(!b||!b.audio)return;
+    const chs=which==='chapter'?[TTS.ch]:b.audio.chs;const parts=[];
+    for(const ch of chs){const r=await DB.get('audio',key(b.id,ch));if(r)parts.push(r.blob)}
+    if(!parts.length){toast('Este capítulo ainda não tem áudio.');return}
+    const name=safe(b.title)+(which==='chapter'?' - '+safe(S.content.chapters[TTS.ch].title).slice(0,50):'')+'.mp3';
+    prepared=new File(parts,name,{type:'audio/mpeg'});renderSheet();
+  }
+  async function shareFile(){
+    if(!prepared)return;const f=prepared;
+    try{if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:f.name});return}}catch(e){if(e&&e.name==='AbortError')return}
+    const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},4000);
+  }
+  /* ---------- tela ---------- */
+  const fmtDur=s=>{s=Math.round(s);const h=Math.floor(s/3600),m=Math.round((s%3600)/60);return h?`${h}h${String(m).padStart(2,'0')}`:`${m} min`};
+  const fmtMB=b=>(b/1048576).toFixed(b>10485760?0:1)+' MB';
+  let pick=null;
+  function renderSheet(){
+    const el=$('#abBody');if(!el||!S.book)return;const b=S.book,a=b.audio;const chs=S.content.chapters;
+    const total=chs.reduce((s,c,i)=>s+(c.skip?0:chapterChars(c)),0);
+    const estSec=total/14;const hasKey=!!(S.settings.gkey||'').trim();
+    const en=b.lang==='en';
+    if(!pick)pick=(a&&a.engine)||(hasKey?'cloud':'neural');
+    if(en&&pick==='neural')pick='cloud';
+    let h='';
+    if(G.running&&G.bookId===b.id){
+      h+=`<div class="note" style="margin-top:0;color:var(--ink);font-size:14px">Gerando o capítulo ${G.done+1} de ${G.total}${G.msg?' · '+G.msg:''}</div>
+      <div class="bar" style="height:6px;margin:12px 0"><i style="width:${(G.pct*100).toFixed(1)}%"></i></div>
+      <div class="note">${Math.round(G.pct*100)}% · mantenha o LECTOR aberto e a tela ligada. Os capítulos prontos já podem ser ouvidos.</div>
+      <button class="btn2" id="abStop" style="width:100%;height:46px;margin-top:14px">Pausar geração</button>`;
+    }else{
+      const done=a?a.chs.length:0,need=chs.filter(c=>!c.skip).length;
+      if(a){
+        h+=`<div class="note" style="margin-top:0;color:var(--ink);font-size:14px">${a.complete?'🎧 Pronto':'Em andamento'}: ${done} de ${need} capítulos · ${fmtDur(a.dur)} · ${fmtMB(a.bytes)}</div><div class="note">Voz ${esc(a.voice||'')}</div>`;
+        h+=`<div class="row"><div><div class="lbl">Ouvir pelo audiolivro</div><div class="sub">Toca com a tela bloqueada e usa os controles do iPhone</div></div><div class="seg" id="abUse"><button data-u="1" class="${S.settings.useAB!==false?'on':''}">Sim</button><button data-u="0" class="${S.settings.useAB===false?'on':''}">Não</button></div></div>`;
+        if(!a.complete)h+=`<button class="btn2" id="abGo" style="width:100%;height:46px;margin-top:10px;background:var(--accent);color:var(--accent-ink)">Continuar geração</button>`;
+        h+=`<div style="display:flex;gap:8px;margin-top:10px"><button class="btn2" id="abPrepBook" style="flex:1;height:44px">Exportar livro (MP3)</button><button class="btn2" id="abPrepCh" style="flex:1;height:44px">Exportar capítulo</button></div>`;
+        if(prepared)h+=`<button class="btn2" id="abShare" style="width:100%;height:46px;margin-top:8px;background:var(--accent);color:var(--accent-ink)">Salvar “${esc(prepared.name.slice(0,40))}” · ${fmtMB(prepared.size)}</button><div class="note">Abre o menu de compartilhar: escolha “Salvar em Arquivos”.</div>`;
+        h+=`<button class="btn2" id="abDel" style="width:100%;height:44px;margin-top:12px;color:#b3261e">Apagar áudio deste livro</button>`;
+      }else{
+        h+=`<div class="note" style="margin-top:0;color:var(--ink);font-size:14px">Gera o livro inteiro em áudio e guarda neste aparelho. Depois ele toca como um podcast: com a tela bloqueada, sem internet e sem gastar bateria com a voz.</div>
+        <div class="note">Cerca de ${fmtDur(estSec)} de áudio · ${fmtMB(estSec*KBPS*125)} · ${Math.round(total/1000)} mil caracteres</div>
+        <div class="row"><div class="lbl">Voz</div><div class="seg" id="abPick">${en?'':`<button data-e="neural" class="${pick==='neural'?'on':''}">Natural</button>`}<button data-e="cloud" class="${pick==='cloud'?'on':''}">Premium</button></div></div>
+        <div class="note">${pick==='cloud'?(hasKey?`Voz ${esc(S.settings.gvoice||'Kore')}. Precisa de internet durante a geração. Usa ${Math.round(total/1000)} mil dos ${Math.round((CLOUD.FREE-CLOUD.usage())/1000)} mil caracteres gratuitos que restam no mês.`:'Para a voz premium, cadastre a chave do Google em Aa → Tipo de voz → Premium.'):`Voz ${esc(NEURAL.cur().name)}. Funciona sem internet, mas é mais lenta para gerar: deixe o aparelho na tomada.`}</div>
+        <button class="btn2" id="abGo" style="width:100%;height:48px;margin-top:12px;background:var(--accent);color:var(--accent-ink)" ${pick==='cloud'&&!hasKey?'disabled':''}>Gerar audiolivro</button>`;
+      }
+    }
+    el.innerHTML=h;
+  }
+  function open(){prepared=null;pick=null;renderSheet();openSheet('#abSheet')}
+  function onClick(e){
+    const t=e.target.closest('button');if(!t)return;
+    if(t.closest('#abPick')){pick=t.dataset.e;renderSheet();return}
+    if(t.closest('#abUse')){S.settings.useAB=t.dataset.u==='1';saveSettings();renderSheet();return}
+    if(t.id==='abGo'){const eng=S.book.audio?S.book.audio.engine:pick;
+      if(eng==='cloud'&&S.settings.gstop!==false){const left=S.content.chapters.reduce((s,c,i)=>s+(c.skip||(S.book.audio&&S.book.audio.chs.includes(i))?0:chapterChars(c)),0);
+        if(CLOUD.usage()+left>CLOUD.FREE){toast('A cota gratuita do mês não é suficiente para este livro.',4000);return}}
+      generate(eng);return}
+    if(t.id==='abStop'){G.cancel=true;G.msg='pausando…';renderSheet();return}
+    if(t.id==='abPrepBook'){t.textContent='Preparando…';prepare('book');return}
+    if(t.id==='abPrepCh'){t.textContent='Preparando…';prepare('chapter');return}
+    if(t.id==='abShare'){shareFile();return}
+    if(t.id==='abDel'){ask('Apagar o áudio?','O texto, os destaques e o progresso continuam. Só o áudio gerado será apagado.','Apagar').then(ok=>{if(ok)removeAll(S.book).then(renderSheet)});return}
+  }
+  return{generate,usable,play,tick,saveResume,seek,chapter,setRate,open,onClick,renderSheet,removeAll,G,P,isActive:()=>P.active,fmtDur};
 })();
 
 let voiceEl=null;
@@ -3109,7 +3363,7 @@ function sentences(text){
 const SILENT='data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
 let audioEl=null;
 function unlockAudio(){ // precisa rodar DENTRO do toque do usuário (regra do iOS)
-  if(isAudioEngine()){try{const a=voiceAudio();if(!a.src||a.ended||a.paused){a.src=SILENT;a.play().catch(()=>{})}}catch(e){}return}
+  if(isAudioEngine()||AB.usable(TTS.ch)){try{const a=voiceAudio();if(!a.src||a.ended||a.paused){a.src=SILENT;a.play().catch(()=>{})}}catch(e){}return}
   try{if(!audioEl){audioEl=new Audio(SILENT);audioEl.loop=true;audioEl.volume=0.01;audioEl.setAttribute('playsinline','')}audioEl.play().catch(()=>{})}catch(e){}
   try{if('speechSynthesis' in window&&!TTS.unlocked){const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u);TTS.unlocked=true}}catch(e){}
 }
@@ -3205,6 +3459,7 @@ $('#follow').onclick=()=>{TTS.follow=true;$('#follow').classList.remove('on');co
 
 function speakCurrent(){
   if(!TTS.playing)return;
+  if(AB.usable(TTS.ch)){AB.play();return}
   const chs=S.content.chapters;
   let paras=chs[TTS.ch].paras;
   // avançar parágrafos/capítulos vazios ou no fim
@@ -3219,6 +3474,7 @@ function speakCurrent(){
     if(TTS.s>=sents.length){TTS.p++;TTS.s=0;continue}
     break;
   }
+  if(AB.usable(TTS.ch)){AB.play();return}
   if(S.ch!==TTS.ch)renderChapter(TTS.ch,TTS.p);
   const para=paras[TTS.p];const sents=sentences(para.t);const sn=sents[TTS.s];
   const el=paraEl(TTS.p);const node=textNodeOf(el);
@@ -3375,6 +3631,7 @@ function playTTS(){
 }
 function stopTTS(){
   if(TTS.playing&&isAudioEngine()&&voiceEl&&!voiceEl.paused&&voiceEl.currentTime>0.3)TTS.resume={key:TTS.ch+':'+TTS.p+':'+TTS.s,t:voiceEl.currentTime-0.2};
+  if(AB.isActive())AB.saveResume();
   TTS.token++;TTS.playing=false;
   haltAudio();
   stopSilent();clearTimeout(TTS.wd);clearTimeout(TTS.stuck);setPlayIcon();wake(false);markCurrent();$('#follow').classList.remove('on');
@@ -3405,6 +3662,7 @@ $('#prevS').onclick=()=>step(-1);
 $('#nextS').onclick=()=>step(1);
 $('#speedBtn').onclick=()=>{
   const i=RATES.indexOf(S.settings.rate);S.settings.rate=RATES[(i+1)%RATES.length];saveSettings();applySettings();
+  if(TTS.playing&&AB.setRate(S.settings.rate))return;
   if(TTS.playing){TTS.token++;haltAudio();setTimeout(speakCurrent,60)}
 };
 
@@ -3418,15 +3676,18 @@ function openSheet(id){$('#scrim').classList.add('on');$(id).classList.add('on')
 function closeSheets(){$('#scrim').classList.remove('on');document.querySelectorAll('.sheet').forEach(s=>s.classList.remove('on'))}
 $('#scrim').onclick=closeSheets;
 $('#helpOk').onclick=closeSheets;
+$('#abSheet').addEventListener('click',e=>{e.stopPropagation();AB.onClick(e)});
 $('#tocBtn').onclick=()=>{
   const chs=S.content.chapters;
   const en=S.book.enhanced;
   $('#enhRow').innerHTML=en?`<button class="btn2" id="enhOpen" style="width:100%;height:44px;margin-bottom:8px">Ver aprimoramento · ${en.names.length} nomes, ${en.notes} notas</button>`:`<button class="btn2" id="enhGo" style="width:100%;height:44px;margin-bottom:8px;background:var(--accent);color:var(--accent-ink);border-color:var(--accent)">Aprimorar este livro para a narração</button>`;
+  {const au=S.book.audio;$('#enhRow').insertAdjacentHTML('beforeend',`<button class="btn2" id="abOpen" style="width:100%;height:44px;margin-bottom:8px">🎧 Audiolivro${au?(au.complete?' · pronto, '+AB.fmtDur(au.dur):' · '+au.chs.length+' capítulos prontos'):''}${AB.G.running&&AB.G.bookId===S.book.id?' · gerando…':''}</button>`)}
   $('#tocList').innerHTML=chs.map((c,i)=>`<button class="toc-i ${i===S.ch?'on':''}" data-c="${i}"><span class="n">${i+1}</span><span>${esc(c.title)}${c.skip?' <span style="color:var(--muted);font-size:12px;font-weight:400">· pulado na narração</span>':''}</span></button>`).join('');
   openSheet('#tocSheet');
   const on=$('#tocList .on');if(on)on.scrollIntoView({block:'center'});
 };
 $('#enhRow').onclick=async e=>{
+  if(e.target.closest('#abOpen')){closeSheets();setTimeout(AB.open,220);return}
   if(e.target.closest('#enhOpen')){closeSheets();setTimeout(openEnh,220);return}
   if(!e.target.closest('#enhGo'))return;
   closeSheets();if(TTS.playing)stopTTS();
